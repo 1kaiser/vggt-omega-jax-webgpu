@@ -142,13 +142,18 @@ Benchmarked on `NVIDIA L4` (`22.03 GB` VRAM, `PyTorch 2.14.1+cu130` vs `JAX 0.11
 | 7 | `vggt_camera_head_int8.tflite` | `204.69` | `[1,68,2048]` → `pose_enc [4,9]` | `0.71 s` / `0.77 s` | `YES` |
 | 8 | `vggt_dense_head_int8.tflite` | `39.57` | `tap{11,04,17,23}` ×4 → `[1,224,288,2]` | `0.38 s` / `0.99 s` | `YES` |
 
-**Verified Live on Headless Chromium + `NVIDIA RTX PRO 4000 Blackwell` Vulkan WebGPU (`8/8` shards GPU-accelerated, `0` page/invoke errors):**
+**Verified Cross-Vendor Live on Headless Chromium Vulkan WebGPU (`8/8` shards GPU-accelerated, `0` page/invoke errors, `enc=fp32, agg/heads=fp32`):**
 
-| Run / Comparison (`enc=fp32, agg/heads=fp32`) | Compile / Infer | Depth `cos_sim` / `r` | `abs_rel` (raw / aligned) | `conf` / `unproj` `cos` | `pose_max` / `Δq_med` |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| **Exact input vs `PT_FP32`** | `4.72 s` / **`3.50 s`** | **`0.999961`** / **`0.998996`** | `1.03%` / **`0.72%`** | `0.999725` / `0.999985` | `0.015211` / **`0.1339°`** |
-| **Exact input vs `CPU_LiteRT`** | `4.72 s` / **`3.50 s`** | `0.999771` / `0.994691` | `2.47%` / `1.69%` | `0.999258` / `0.999810` | `0.040126` / `1.3545°` |
-| **Live-JPEG (`640×480` Canvas 2D) vs `PT_FP32`** | `4.67 s` / **`5.93 s`** | `0.999582` / `0.986496` | `1.97%` / `1.97%` | `0.995116` / `0.999269` | `0.079854` / `0.7461°` |
+| Machine / WebGPU Adapter | Mode / Comparison | Compile / Infer | Depth `cos_sim` / `r` | `abs_rel` (raw / aligned) | `conf` / `unproj` `cos` | `pose_max` / `Δq_med` |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
+| **`C1` — `NVIDIA RTX PRO 4000 Blackwell`** (`dGPU`) | Exact input vs `PT_FP32` | `4.72 s` / **`3.50 s`** | **`0.999961`** / **`0.998996`** | `1.03%` / **`0.72%`** | `0.999725` / `0.999985` | `0.015211` / **`0.1339°`** |
+| **`C1` — `NVIDIA RTX PRO 4000 Blackwell`** (`dGPU`) | Exact input vs `CPU_LiteRT` | `4.72 s` / **`3.50 s`** | `0.999771` / `0.994691` | `2.47%` / `1.69%` | `0.999258` / `0.999810` | `0.040126` / `1.3545°` |
+| **`C1` — `NVIDIA RTX PRO 4000 Blackwell`** (`dGPU`) | Live-JPEG vs `PT_FP32` | `4.67 s` / **`5.93 s`** | `0.999582` / `0.986496` | `1.97%` / `1.97%` | `0.995116` / `0.999269` | `0.079854` / `0.7461°` |
+| **`E3` — `Intel(R) Graphics (RKL GT1)`** (`UHD 750 iGPU`) | Exact input vs `PT_FP32` | `6.10 s` / **`58.65 s`** | **`0.999961`** / **`0.998996`** | `1.03%` / **`0.72%`** | `0.999725` / `0.999985` | `0.015211` / **`0.1339°`** |
+| **`E3` — `Intel(R) Graphics (RKL GT1)`** (`UHD 750 iGPU`) | Exact input vs `CPU_LiteRT` | `6.10 s` / **`58.65 s`** | `0.999771` / `0.994691` | `2.47%` / `1.69%` | `0.999258` / `0.999810` | `0.040127` / `1.3546°` |
+| **`E3` — `Intel(R) Graphics (RKL GT1)`** (`UHD 750 iGPU`) | Live-JPEG vs `PT_FP32` | `7.67 s` / **`60.69 s`** | `0.999582` / `0.986496` | `1.97%` / `1.97%` | `0.995116` / `0.999269` | `0.079856` / `0.7461°` |
+
+*Exact cross-vendor parity:* `Intel UHD 750` (`gen-12lp`, `0x4c8a`) matches `NVIDIA RTX PRO 4000 Blackwell` (`0x2c34`) to **6 significant digits** (`d_cos = 0.999961`, `abs_rel_aln = 0.72%`, `Δq_med = 0.1339°`). `E3` per-shard live timings: `enc_p1` `10.50 s`, `enc_p2` `9.67 s`, `agg_s0` `8.02 s`, `agg_s1` `9.62 s`, `agg_s2` `9.10 s`, `agg_s3` `9.09 s`, `camera_head` `1.57 s`, `dense_head` `3.13 s`.
 
 > [!WARNING]
 > **Keep `encPrecision='fp32'` and `gpuPrecision='fp32'`:** On `NVIDIA RTX PRO 4000 Blackwell`, running `dense_head` under `gpuOptions: { precision: 'fp16' }` emits negative depths (`[-7.82, +5.91]`, `depth_cos_sim = -0.049`, `conf_cos_sim = 0.031`) despite `exp(d_log) > 0`. Both encoder and head default to `'fp32'` in `web/index.html` and `web/app.js`.

@@ -34,12 +34,19 @@ const MODEL_SOURCE = parseArg("--model-source=", "local");
 const HF_REPO = parseArg("--hf-repo=", "1kaiser/vggt-omega-jax");
 const EXACT_INPUT_BIN = parseArg("--exact-input-bin=", null);
 const REQUIRE_DISCRETE_GPU = parseArg("--require-discrete-gpu=", "true") !== "false";
+const CHROME_BIN_ARG = parseArg("--chrome-bin=", null);
+const RECORD_VIDEO = process.argv.includes("--record-video");
+const VID_W = Number(parseArg("--video-width=", RECORD_VIDEO ? "1280" : "1440"));
+const VID_H = Number(parseArg("--video-height=", RECORD_VIDEO ? "720" : "900"));
+const USER_DATA_DIR = parseArg("--user-data-dir=", null);
+const TIMEOUT_MS = Number(parseArg("--timeout-ms=", "900000"));
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
 function loadPlaywright() {
   const cands = [
     process.env.PLAYWRIGHT_PATH,
     "playwright-core",
+    "/home/kaiser/Downloads/graph_research_analysis/node_modules/playwright-core",
     "/data2/kaiser/vggt_pw_env/node_modules/playwright-core",
     "/content/pw_env/node_modules/playwright-core",
     path.join(REPO_ROOT, "node_modules/playwright-core"),
@@ -51,6 +58,7 @@ function loadPlaywright() {
 }
 
 function findChrome() {
+  if (CHROME_BIN_ARG && fs.existsSync(CHROME_BIN_ARG)) return CHROME_BIN_ARG;
   const cands = [process.env.CHROME_BIN].filter(Boolean);
   const roots = [
     path.join(process.env.HOME || "/root", ".cache/ms-playwright"),
@@ -112,6 +120,12 @@ const launchArgs = [
   "--enable-webgpu-developer-features",
   "--ignore-gpu-blocklist",
 ];
+if (USER_DATA_DIR) {
+  fs.mkdirSync(USER_DATA_DIR, { recursive: true });
+  // Playwright rejects --user-data-dir in chromium.launch(); direct TMPDIR here
+  // so Playwright stores temporary Chrome profiles on the target filesystem.
+  process.env.TMPDIR = USER_DATA_DIR;
+}
 
 function isDiscreteGpuAdapter(adapterInfo) {
   if (!adapterInfo) return false;
@@ -155,7 +169,15 @@ try {
     if (!browser.isConnected()) {
       browser = await chromium.launch({ executablePath: chromeBin, headless: true, args: launchArgs });
     }
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const videoRawDir = path.join(OUT_DIR, "video_raw");
+    if (RECORD_VIDEO) fs.mkdirSync(videoRawDir, { recursive: true });
+    const ctxOpts = { viewport: { width: VID_W, height: VID_H } };
+    if (RECORD_VIDEO) {
+      ctxOpts.recordVideo = { dir: videoRawDir, size: { width: VID_W, height: VID_H } };
+    }
+    const context = await browser.newContext(ctxOpts);
+    const page = await context.newPage();
+    const videoHandle = RECORD_VIDEO ? page.video() : null;
     const pageErrors = [];
     const invokeErrLogs = [];
     const partialLogs = [];
@@ -185,7 +207,7 @@ try {
       await page.waitForFunction(
         () => window.__vggtDone === true || Boolean(window.__vggtError),
         undefined,
-        { timeout: 600000 }
+        { timeout: TIMEOUT_MS }
       );
       const err = await page.evaluate(() => window.__vggtError);
       if (err) throw new Error(err);
@@ -196,10 +218,11 @@ try {
       const canvasStats = await measureCanvas(page, canvasUrl);
 
       const adapterInfo = report.runtime_info?.adapterInfo || null;
-      const discreteOk = isDiscreteGpuAdapter(adapterInfo);
-      report.is_discrete_gpu = discreteOk;
-      if (REQUIRE_DISCRETE_GPU && !discreteOk) {
-        throw new Error(`Discrete GPU required, but adapterInfo=${JSON.stringify(adapterInfo)}`);
+      const hwGpuOk = isDiscreteGpuAdapter(adapterInfo);
+      report.is_discrete_gpu = hwGpuOk;
+      report.is_hardware_gpu = hwGpuOk;
+      if (REQUIRE_DISCRETE_GPU && !hwGpuOk) {
+        throw new Error(`Hardware GPU required, but adapterInfo=${JSON.stringify(adapterInfo)}`);
       }
 
       const shotPath = path.join(OUT_DIR, `webgpu_litert_${tag}_ui.png`);
@@ -216,6 +239,44 @@ try {
       fs.writeFileSync(path.join(OUT_DIR, `raw_${tag}_conf.f32`), Buffer.from(f32Conf.buffer));
       fs.writeFileSync(path.join(OUT_DIR, `raw_${tag}_pose.f32`), Buffer.from(f32Pose.buffer));
 
+      if (RECORD_VIDEO) {
+        console.log(`[${tag}] Capturing post-inference sidebar scroll & 3D orbit...`);
+        await page.waitForTimeout(1200);
+        await page.evaluate(() => {
+          const sb = document.querySelector(".sidebar");
+          if (sb) sb.scrollTo({ top: sb.scrollHeight, behavior: "smooth" });
+        });
+        await page.waitForTimeout(1500);
+        await page.evaluate(() => {
+          const sb = document.querySelector(".sidebar");
+          if (sb) sb.scrollTo({ top: 0, behavior: "smooth" });
+        });
+        await page.waitForTimeout(400);
+
+        const box = await page.locator("#sceneCanvas").boundingBox();
+        if (box) {
+          const cx = box.x + box.width * 0.5;
+          const cy = box.y + box.height * 0.5;
+          await page.mouse.move(cx, cy);
+          await page.mouse.down();
+          for (let i = 1; i <= 40; i++) {
+            await page.mouse.move(cx + i * 5.0, cy - Math.sin((i / 40) * Math.PI) * 35.0);
+            await page.waitForTimeout(85);
+          }
+          await page.mouse.up();
+          await page.mouse.wheel(0, -180);
+          await page.waitForTimeout(300);
+          await page.mouse.move(cx + 120, cy);
+          await page.mouse.down();
+          for (let i = 1; i <= 30; i++) {
+            await page.mouse.move(cx + 120 - i * 8.0, cy + Math.sin((i / 30) * Math.PI) * 30.0);
+            await page.waitForTimeout(85);
+          }
+          await page.mouse.up();
+        }
+        await page.waitForTimeout(800);
+      }
+
       report.canvas_stats = canvasStats;
       report.page_errors = pageErrors;
       report.invoke_error_logs = invokeErrLogs;
@@ -224,7 +285,7 @@ try {
       report.canvas_screenshot = canvasShotPath;
       summary.configs[tag] = report;
 
-      console.log(`[${tag}] adapter=`, JSON.stringify(adapterInfo), `discrete=${discreteOk}`);
+      console.log(`[${tag}] adapter=`, JSON.stringify(adapterInfo), `is_hardware_gpu=${hwGpuOk}`);
       console.log(
         `[${tag}] allGPU=${report.all_fully_accelerated} fin=${report.all_finite} ` +
         `compile=${(report.total_compile_ms/1000).toFixed(1)}s infer=${(report.total_infer_ms/1000).toFixed(2)}s ` +
@@ -238,6 +299,22 @@ try {
       fs.writeFileSync(path.join(OUT_DIR, "webgpu_verify_summary.json"), JSON.stringify(summary, null, 2));
     } finally {
       await page.close();
+      await context.close();
+      if (videoHandle) {
+        try {
+          const rawWebm = await videoHandle.path();
+          const finalWebm = path.join(OUT_DIR, `webgpu_litert_${tag}_recording.webm`);
+          if (fs.existsSync(rawWebm)) {
+            fs.copyFileSync(rawWebm, finalWebm);
+            fs.unlinkSync(rawWebm);
+            if (summary.configs[tag]) summary.configs[tag].video_webm = finalWebm;
+            fs.writeFileSync(path.join(OUT_DIR, "webgpu_verify_summary.json"), JSON.stringify(summary, null, 2));
+            console.log(`[${tag}] Saved recording: ${finalWebm} (${(fs.statSync(finalWebm).size / 1e6).toFixed(2)} MB)`);
+          }
+        } catch (ve) {
+          console.warn(`[${tag}] video save warning:`, ve?.message || ve);
+        }
+      }
     }
 
     // Optional fresh isolated exact-input parity run (eliminates PIL BICUBIC vs Canvas bilinear diff)

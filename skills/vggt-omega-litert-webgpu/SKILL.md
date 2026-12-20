@@ -134,20 +134,32 @@ node scripts/verify_vggt_webgpu_browser.mjs \
   --exact-input-bin=/tmp/vggt_webgpu_verify/exact_imgs_nhwc.f32
 ```
 
+Optional recording and environment flags:
+- `--record-video --video-width=1280 --video-height=720`: records full inference progress, sidebar scroll, and an interactive Three.js 3D orbit/zoom into `webgpu_litert_<tag>_recording.webm`.
+- `--chrome-bin=/usr/bin/google-chrome`: overrides browser binary auto-discovery.
+- `--user-data-dir=/path/on/large/disk`: sets `process.env.TMPDIR` before `chromium.launch()` (Playwright rejects `--user-data-dir` directly inside `launch()` args; essential when `/` has limited free space, such as `E3`).
+- `--timeout-ms=900000`: raises per-run timeout for integrated GPUs.
+
 - Fails loudly if `adapterInfo` reports `swiftshader`/`llvmpipe` or is missing (`--require-discrete-gpu=true`).
 - Saves both `page.screenshot()` UI captures and direct `canvas.toDataURL()` backing-store PNGs (because headless WebGPU/WebGL compositor snapshots can diverge from the canvas buffer).
 - Runs both live-JPEG browser preprocessing (`Canvas 2D` resize) and exact float32 tensor injection to isolate WebGPU kernel fidelity from `PIL.BICUBIC` vs `Canvas 2D` resampling differences.
+- On profiles with smaller origin storage quotas, `Cache API put skipped: Quota exceeded` is non-fatal — the worker falls back cleanly to streaming without crashing.
 
 ---
 
-## 5. Verified Gate 1–4 Metrics (`NVIDIA RTX PRO 4000 Blackwell`)
+## 5. Verified Gate 1–4 Metrics (Cross-Vendor `NVIDIA Blackwell` & `Intel UHD 750`)
 
 - **Gate 1 (TF Eager vs PyTorch FP32):** `cos_sim = 1.0000000` on all 8 shards (`camera_head` and `dense_head` `max_abs = 0.0`).
 - **Gate 2 (FlatBuffer Audit):** `8/8` shards `<= 204.69 MB`, `max_tensor_rank = 4`, `0` bad/custom/Flex/XLA ops.
 - **Gate 3 (`ai_edge_litert 2.1.6` CPU vs PyTorch FP32, `6.81 s`):** `all_finite=True`, `depth_cos_sim=0.999628`, `depth_pearson_r=0.991956`, `abs_rel_raw=3.53%`, `abs_rel_aligned=1.95%` (`scale=0.9643`), `unproj_cos_sim=0.999786`, `pose_enc_max_abs_err=0.055337`, `rel_rot_med_deg=1.3356°`.
-- **Gate 4 (Live Headless Chromium + `NVIDIA RTX PRO 4000 Blackwell` Vulkan WebGPU, `enc=fp32, agg/heads=fp32`):**
-  - `adapter`: `nvidia` / `blackwell` / `0x2c34` (`NVIDIA RTX PRO 4000 Blackwell`), `isFullyAccelerated: true` on **`8/8` shards**, `0` page errors, `0` invoke errors, `0` partial delegation warnings.
-  - **Speed:** Compile `4.67 s` (live) / `4.72 s` (exact); Infer **`5.93 s`** (live) / **`3.50 s`** (exact); `150,000` pts; `canvas stddev = 70.49`.
+- **Gate 4A (`C1` — `NVIDIA RTX PRO 4000 Blackwell`, `nvidia`/`blackwell`/`0x2c34`, `enc=fp32, agg/heads=fp32`):**
+  - `isFullyAccelerated: true` on **`8/8` shards**, `0` page/invoke/partial errors, `150,000` pts, `canvas stddev = 70.49`.
+  - **Speed:** Compile `4.67 s` (live) / `4.72 s` (exact); Infer **`5.93 s`** (live) / **`3.50 s`** (exact).
   - **Exact-input vs `PT_FP32`:** `depth_cos_sim=0.999961`, `depth_pearson_r=0.998996`, `abs_rel_raw=1.03%`, `abs_rel_aligned=0.72%` (`scale=0.9900`), `conf_cos_sim=0.999725`, `unproj_cos_sim=0.999985`, `pose_enc_max_abs_err=0.015211`, `rel_rot_med_deg=0.1339°`.
   - **Exact-input vs `CPU_LiteRT`:** `depth_cos_sim=0.999771`, `depth_pearson_r=0.994691`, `abs_rel_aligned=1.69%`, `conf_cos_sim=0.999258`, `unproj_cos_sim=0.999810`, `pose_enc_max_abs_err=0.040126`, `rel_rot_med_deg=1.3545°`.
   - **Live-JPEG (`640×480` Canvas 2D) vs `PT_FP32`:** `depth_cos_sim=0.999582`, `depth_pearson_r=0.986496`, `abs_rel_raw=1.97%`, `abs_rel_aligned=1.97%` (`scale=1.0013`), `conf_cos_sim=0.995116`, `unproj_cos_sim=0.999269`, `rel_rot_med_deg=0.7461°`.
+- **Gate 4B (`E3` — `Intel(R) Graphics (RKL GT1)` / UHD Graphics 750 iGPU, `intel`/`gen-12lp`/`0x4c8a`, Google Chrome `159`, `enc=fp32, agg/heads=fp32`):**
+  - `isFullyAccelerated: true` on **`8/8` shards**, `0` page/invoke/partial errors, `150,000` pts, `canvas stddev = 70.1`.
+  - **Speed:** Compile `7.67 s` (live) / `6.10 s` (exact); Infer **`60.69 s`** (live) / **`58.65 s`** (exact) (`enc_p1=10.50 s`, `enc_p2=9.67 s`, `agg_s0=8.02 s`, `agg_s1=9.62 s`, `agg_s2=9.10 s`, `agg_s3=9.09 s`, `camera_head=1.57 s`, `dense_head=3.13 s`).
+  - **Exact-input vs `PT_FP32`:** `depth_cos_sim=0.999961`, `depth_pearson_r=0.998996`, `abs_rel_raw=1.03%`, `abs_rel_aligned=0.72%`, `conf_cos_sim=0.999725`, `unproj_cos_sim=0.999985`, `pose_enc_max_abs_err=0.015211`, `rel_rot_med_deg=0.1339°` (identical to Blackwell to 6 significant digits).
+  - **Live-JPEG vs `PT_FP32`:** `depth_cos_sim=0.999582`, `depth_pearson_r=0.986496`, `abs_rel_raw=1.97%`, `abs_rel_aligned=1.97%`, `conf_cos_sim=0.995116`, `unproj_cos_sim=0.999269`, `pose_enc_max_abs_err=0.079856`, `rel_rot_med_deg=0.7461°`.
