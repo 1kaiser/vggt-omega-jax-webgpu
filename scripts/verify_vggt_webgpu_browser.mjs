@@ -40,6 +40,7 @@ const VID_W = Number(parseArg("--video-width=", RECORD_VIDEO ? "1280" : "1440"))
 const VID_H = Number(parseArg("--video-height=", RECORD_VIDEO ? "720" : "900"));
 const USER_DATA_DIR = parseArg("--user-data-dir=", null);
 const TIMEOUT_MS = Number(parseArg("--timeout-ms=", "900000"));
+const DUMPIO = process.argv.includes("--dumpio");
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
 function loadPlaywright() {
@@ -119,6 +120,9 @@ const launchArgs = [
   "--enable-unsafe-webgpu",
   "--enable-webgpu-developer-features",
   "--ignore-gpu-blocklist",
+  "--disable-extensions",
+  "--disable-background-networking",
+  "--disable-sync",
 ];
 if (USER_DATA_DIR) {
   fs.mkdirSync(USER_DATA_DIR, { recursive: true });
@@ -159,7 +163,7 @@ const summary = { chrome: chromeBin, server: server.url, exact_input_bin: EXACT_
 const configs = CONFIGS_ARG.split(",").map((s) => s.trim()).filter(Boolean);
 
 try {
-  browser = await chromium.launch({ executablePath: chromeBin, headless: true, args: launchArgs });
+  browser = await chromium.launch({ executablePath: chromeBin, headless: true, dumpio: DUMPIO, args: launchArgs });
 
   for (const cfgStr of configs) {
     const [encPrec, gpuPrec] = cfgStr.split(":");
@@ -167,7 +171,7 @@ try {
     console.log(`\n=== Running fresh isolated page for ${tag} ===`);
 
     if (!browser.isConnected()) {
-      browser = await chromium.launch({ executablePath: chromeBin, headless: true, args: launchArgs });
+      browser = await chromium.launch({ executablePath: chromeBin, headless: true, dumpio: DUMPIO, args: launchArgs });
     }
     const videoRawDir = path.join(OUT_DIR, "video_raw");
     if (RECORD_VIDEO) fs.mkdirSync(videoRawDir, { recursive: true });
@@ -321,7 +325,7 @@ try {
     if (exactFrames && !summary.configs[tag]?.failed) {
       console.log(`--- Running fresh isolated exact-input run for ${tag} ---`);
       if (!browser.isConnected()) {
-        browser = await chromium.launch({ executablePath: chromeBin, headless: true, args: launchArgs });
+        browser = await chromium.launch({ executablePath: chromeBin, headless: true, dumpio: DUMPIO, args: launchArgs });
       }
       const exPage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
       const exPageErrors = [];

@@ -36,7 +36,7 @@ const SHARDS = [
   { key: "agg_s2", file: "vggt_agg_s2_l12_17_int8.tflite", group: "agg" },
   { key: "agg_s3", file: "vggt_agg_s3_l18_23_int8.tflite", group: "agg" },
   { key: "camera_head", file: "vggt_camera_head_int8.tflite", group: "head" },
-  { key: "dense_head", file: "vggt_dense_head_int8.tflite", group: "head" },
+  { key: "dense_head", file: "vggt_dense_head_int8.tflite", group: "dense" },
 ];
 
 let litert = null;
@@ -268,8 +268,13 @@ async function fetchCachedShard(url, label, shardIdx) {
   return { bytes, cached: false };
 }
 
-async function compileShard(shardSpec, shardIdx, { modelSource, hfRepo, encPrecision, gpuPrecision }) {
-  const precision = shardSpec.group === "enc" ? encPrecision : gpuPrecision;
+async function compileShard(shardSpec, shardIdx, { modelSource, hfRepo, encPrecision, gpuPrecision, densePrecision = "fp32" }) {
+  const precision =
+    shardSpec.group === "enc"
+      ? encPrecision
+      : shardSpec.group === "dense"
+        ? densePrecision
+        : gpuPrecision;
   const url = resolveShardUrl(shardSpec.file, modelSource, hfRepo);
   const tDl0 = performance.now();
   const { bytes, cached } = await fetchCachedShard(url, shardSpec.file, shardIdx);
@@ -332,6 +337,7 @@ async function runPipeline(opts) {
     hfRepo = "1kaiser/vggt-omega-jax",
     encPrecision = "fp32",
     gpuPrecision = "fp32",
+    densePrecision = "fp32",
   } = opts;
   if (!Array.isArray(framesNhwc) || framesNhwc.length !== S) {
     throw new Error(`Expected exactly ${S} preprocessed 224x288 frames, got ${framesNhwc?.length}`);
@@ -343,7 +349,7 @@ async function runPipeline(opts) {
   // --- Phase 1a: enc_p1 (4 views) ---
   let hiddens = [];
   {
-    const { compiled, meta } = await compileShard(SHARDS[0], 1, { modelSource, hfRepo, encPrecision, gpuPrecision });
+    const { compiled, meta } = await compileShard(SHARDS[0], 1, { modelSource, hfRepo, encPrecision, gpuPrecision, densePrecision });
     const tI0 = performance.now();
     try {
       for (let s = 0; s < S; s++) {
@@ -365,7 +371,7 @@ async function runPipeline(opts) {
   // --- Phase 1b: enc_p2 (4 views) -> patchTokens [4, 252, 1024] ---
   const patchTokens = new Float32Array(S * N_PATCHES * DIM);
   {
-    const { compiled, meta } = await compileShard(SHARDS[1], 2, { modelSource, hfRepo, encPrecision, gpuPrecision });
+    const { compiled, meta } = await compileShard(SHARDS[1], 2, { modelSource, hfRepo, encPrecision, gpuPrecision, densePrecision });
     const tI0 = performance.now();
     try {
       for (let s = 0; s < S; s++) {
@@ -410,7 +416,7 @@ async function runPipeline(opts) {
 
   // --- Phase 2a: agg_s0 ---
   {
-    const { compiled, meta } = await compileShard(SHARDS[2], 3, { modelSource, hfRepo, encPrecision, gpuPrecision });
+    const { compiled, meta } = await compileShard(SHARDS[2], 3, { modelSource, hfRepo, encPrecision, gpuPrecision, densePrecision });
     const tI0 = performance.now();
     try {
       postProgress("infer", `agg_s0 (layers 0..4, ${meta.precision})...`, 3, SHARDS.length);
@@ -430,7 +436,7 @@ async function runPipeline(opts) {
 
   // --- Phase 2b: agg_s1 ---
   {
-    const { compiled, meta } = await compileShard(SHARDS[3], 4, { modelSource, hfRepo, encPrecision, gpuPrecision });
+    const { compiled, meta } = await compileShard(SHARDS[3], 4, { modelSource, hfRepo, encPrecision, gpuPrecision, densePrecision });
     const tI0 = performance.now();
     try {
       postProgress("infer", `agg_s1 (layers 5..11, ${meta.precision})...`, 4, SHARDS.length);
@@ -450,7 +456,7 @@ async function runPipeline(opts) {
 
   // --- Phase 2c: agg_s2 ---
   {
-    const { compiled, meta } = await compileShard(SHARDS[4], 5, { modelSource, hfRepo, encPrecision, gpuPrecision });
+    const { compiled, meta } = await compileShard(SHARDS[4], 5, { modelSource, hfRepo, encPrecision, gpuPrecision, densePrecision });
     const tI0 = performance.now();
     try {
       postProgress("infer", `agg_s2 (layers 12..17, ${meta.precision})...`, 5, SHARDS.length);
@@ -471,7 +477,7 @@ async function runPipeline(opts) {
   // --- Phase 2d: agg_s3 ---
   let camReg23 = null;
   {
-    const { compiled, meta } = await compileShard(SHARDS[5], 6, { modelSource, hfRepo, encPrecision, gpuPrecision });
+    const { compiled, meta } = await compileShard(SHARDS[5], 6, { modelSource, hfRepo, encPrecision, gpuPrecision, densePrecision });
     const tI0 = performance.now();
     try {
       postProgress("infer", `agg_s3 (layers 18..23, ${meta.precision})...`, 6, SHARDS.length);
@@ -493,7 +499,7 @@ async function runPipeline(opts) {
   // --- Phase 3: camera_head ---
   let poses = null;
   {
-    const { compiled, meta } = await compileShard(SHARDS[6], 7, { modelSource, hfRepo, encPrecision, gpuPrecision });
+    const { compiled, meta } = await compileShard(SHARDS[6], 7, { modelSource, hfRepo, encPrecision, gpuPrecision, densePrecision });
     const tI0 = performance.now();
     try {
       postProgress("infer", `camera_head (${meta.precision})...`, 7, SHARDS.length);
@@ -515,7 +521,7 @@ async function runPipeline(opts) {
   const confs = new Float32Array(S * H * W);
   const viewTapLen = N_PATCHES * CAM_DIM;
   {
-    const { compiled, meta } = await compileShard(SHARDS[7], 8, { modelSource, hfRepo, encPrecision, gpuPrecision });
+    const { compiled, meta } = await compileShard(SHARDS[7], 8, { modelSource, hfRepo, encPrecision, gpuPrecision, densePrecision });
     const tI0 = performance.now();
     try {
       for (let s = 0; s < S; s++) {
