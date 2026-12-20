@@ -5,10 +5,84 @@
 # LICENSE file in the root directory of this source tree.
 
 import math
+import os
 from typing import Callable, Tuple, Any
 import jax
 import jax.numpy as jnp
 import flax.linen as nn
+
+
+def _gpu_compute_capability_ge_8() -> bool:
+    """Return True when the active JAX default backend is an SM >= 8.0 GPU."""
+    try:
+        if jax.default_backend() != "gpu":
+            return False
+        gpus = jax.devices("gpu")
+        if not gpus:
+            return False
+        cc = getattr(gpus[0], "compute_capability", None)
+        if cc is None:
+            return False
+        return int(str(cc).split(".")[0]) >= 8
+    except Exception:
+        return False
+
+
+def _chunked_flash_attention(
+    q_t: jnp.ndarray,
+    k_t: jnp.ndarray,
+    v_t: jnp.ndarray,
+    scale: float,
+    q_blk: int = 512,
+    k_blk: int = 1024,
+) -> jnp.ndarray:
+    """Exact online-softmax FlashAttention in O(N) memory using jax.lax.scan.
+
+    Inputs q_t, k_t, v_t have shape [B, N, H, D]. Softmax accumulation runs in float32.
+    """
+    B, N, H, D = q_t.shape
+    q_rem = (-N) % q_blk
+    k_rem = (-N) % k_blk
+    qp = jnp.pad(q_t, ((0, 0), (0, q_rem), (0, 0), (0, 0))) if q_rem else q_t
+    kp = jnp.pad(k_t, ((0, 0), (0, k_rem), (0, 0), (0, 0))) if k_rem else k_t
+    vp = jnp.pad(v_t, ((0, 0), (0, k_rem), (0, 0), (0, 0))) if k_rem else v_t
+
+    nq = qp.shape[1] // q_blk
+    nk = kp.shape[1] // k_blk
+    qt = jnp.reshape(qp, (B, nq, q_blk, H, D))
+    kt = jnp.reshape(kp, (B, nk, k_blk, H, D))
+    vt = jnp.reshape(vp, (B, nk, k_blk, H, D))
+    k_valid = jnp.reshape(jnp.arange(nk * k_blk) < N, (nk, k_blk))
+    scale_f32 = jnp.asarray(scale, dtype=jnp.float32)
+
+    def _q_step(_, q_pair):
+        q_c = q_pair.astype(jnp.float32)
+        m0 = jnp.full((B, q_blk, H), -jnp.inf, dtype=jnp.float32)
+        l0 = jnp.zeros((B, q_blk, H), dtype=jnp.float32)
+        o0 = jnp.zeros((B, q_blk, H, D), dtype=jnp.float32)
+
+        def _k_step(carry, kv_pack):
+            m_i, l_i, o_i = carry
+            k_c, v_c, kv_m = kv_pack
+            scores = jnp.einsum("bqhd,bkhd->bqhk", q_c, k_c.astype(jnp.float32)) * scale_f32
+            scores = jnp.where(kv_m[None, None, None, :], scores, -1e9)
+            m_ij = jnp.maximum(m_i, jnp.max(scores, axis=-1))
+            p = jnp.exp(scores - m_ij[..., None])
+            alpha = jnp.exp(m_i - m_ij)
+            l_new = l_i * alpha + jnp.sum(p, axis=-1)
+            o_new = o_i * alpha[..., None] + jnp.einsum("bqhk,bkhd->bqhd", p, v_c.astype(jnp.float32))
+            return (m_ij, l_new, o_new), None
+
+        (_, lf, of), _ = jax.lax.scan(
+            _k_step,
+            (m0, l0, o0),
+            (jnp.swapaxes(kt, 0, 1), jnp.swapaxes(vt, 0, 1), k_valid),
+        )
+        return None, (of / jnp.maximum(lf[..., None], 1e-12)).astype(q_t.dtype)
+
+    _, ob = jax.lax.scan(_q_step, None, jnp.swapaxes(qt, 0, 1))
+    ob = jnp.swapaxes(ob, 0, 1)
+    return jnp.reshape(ob, (B, nq * q_blk, H, D))[:, :N, :, :]
 
 
 class RMSNorm(nn.Module):
@@ -136,6 +210,7 @@ class SelfAttention(nn.Module):
     qkv_bias: bool = False
     proj_bias: bool = True
     use_qk_norm: bool = False
+    attention_backend: str = "auto"
     dtype: jnp.dtype = jnp.float32
 
     def setup(self):
@@ -192,13 +267,59 @@ class SelfAttention(nn.Module):
         if rope is not None:
             q, k = self.apply_rope(q, k, rope)
 
-        # Standard self-attention
-        attn_weights = jnp.matmul(q, jnp.swapaxes(k, -1, -2)) * self.scale
-        attn_weights = jax.nn.softmax(attn_weights, axis=-1)
-        attn_out = jnp.matmul(attn_weights, v)
+        backend = self.attention_backend
+        if backend == "auto":
+            backend = os.environ.get("VGGT_JAX_ATTENTION_BACKEND", "auto")
+        if backend == "auto":
+            if (
+                q.dtype in (jnp.bfloat16, jnp.float16)
+                and _gpu_compute_capability_ge_8()
+                and hasattr(jax.nn, "dot_product_attention")
+                and self.head_dim <= 256
+                and self.head_dim % 8 == 0
+            ):
+                backend = "cudnn"
+            elif N > 2048:
+                backend = "chunked"
+            else:
+                backend = "matmul"
 
-        attn_out = jnp.transpose(attn_out, (0, 2, 1, 3))
-        attn_out = jnp.reshape(attn_out, (B, N, C))
+        if backend == "cudnn":
+            q_t = jnp.transpose(q, (0, 2, 1, 3))
+            k_t = jnp.transpose(k, (0, 2, 1, 3)).astype(q_t.dtype)
+            v_t = jnp.transpose(v, (0, 2, 1, 3)).astype(q_t.dtype)
+            attn_out = jax.nn.dot_product_attention(q_t, k_t, v_t, scale=self.scale, implementation="cudnn")
+            attn_out = jnp.reshape(attn_out, (B, N, C))
+        elif backend == "cudnn_pad8":
+            q_t = jnp.transpose(q, (0, 2, 1, 3))
+            k_t = jnp.transpose(k, (0, 2, 1, 3)).astype(q_t.dtype)
+            v_t = jnp.transpose(v, (0, 2, 1, 3)).astype(q_t.dtype)
+            rem = (-N) % 8
+            if rem > 0:
+                pad = ((0, 0), (0, rem), (0, 0), (0, 0))
+                q_t, k_t, v_t = jnp.pad(q_t, pad), jnp.pad(k_t, pad), jnp.pad(v_t, pad)
+            lens = jnp.full((B,), N, dtype=jnp.int32)
+            attn_out = jax.nn.dot_product_attention(
+                q_t, k_t, v_t, scale=self.scale,
+                query_seq_lengths=lens, key_value_seq_lengths=lens,
+                implementation="cudnn",
+            )[:, :N, :, :]
+            attn_out = jnp.reshape(attn_out, (B, N, C))
+        elif backend == "chunked":
+            q_t = jnp.transpose(q, (0, 2, 1, 3))
+            k_t = jnp.transpose(k, (0, 2, 1, 3)).astype(q_t.dtype)
+            v_t = jnp.transpose(v, (0, 2, 1, 3)).astype(q_t.dtype)
+            attn_out = _chunked_flash_attention(q_t, k_t, v_t, scale=self.scale)
+            attn_out = jnp.reshape(attn_out, (B, N, C))
+        elif backend == "matmul":
+            # Standard self-attention (exact FP32 CPU parity path)
+            attn_weights = jnp.matmul(q, jnp.swapaxes(k, -1, -2)) * self.scale
+            attn_weights = jax.nn.softmax(attn_weights, axis=-1)
+            attn_out = jnp.matmul(attn_weights, v)
+            attn_out = jnp.transpose(attn_out, (0, 2, 1, 3))
+            attn_out = jnp.reshape(attn_out, (B, N, C))
+        else:
+            raise ValueError(f"Unknown attention_backend: {backend!r}")
 
         return self.proj(attn_out)
 
@@ -223,7 +344,6 @@ class Mlp(nn.Module):
         return x
 
 
-@nn.jit
 class SelfAttentionBlock(nn.Module):
     dim: int
     num_heads: int
@@ -234,6 +354,7 @@ class SelfAttentionBlock(nn.Module):
     init_values: float | None = None
     use_qk_norm: bool = False
     norm_layer: str = "layernorm"
+    attention_backend: str = "auto"
     dtype: jnp.dtype = jnp.float32
 
     def setup(self):
@@ -250,6 +371,7 @@ class SelfAttentionBlock(nn.Module):
             qkv_bias=self.qkv_bias,
             proj_bias=self.proj_bias,
             use_qk_norm=self.use_qk_norm,
+            attention_backend=self.attention_backend,
             dtype=self.dtype,
             name="attn",
         )

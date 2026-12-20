@@ -53,10 +53,14 @@ To enable running the **1 Billion parameter model** on resource-constrained devi
     *   *Requirement:* **<4 GB RAM** (suitable for ultra-constrained edge devices).
     *   *Optimization:* Stored as a folder of recursive `.npy` parameters. Loads parameters on-the-fly from disk via NumPy `mmap_mode='r'` and discards them eager-layer-by-layer. This reduces weights physical RAM footprint to **0 MB**. Runs in JAX eager mode (no-JIT).
 
-All JAX checkpoints are hosted publicly on Hugging Face:
-*   **Hugging Face Dataset Repo:** [1kaiser/vggt-omega-jax](https://huggingface.co/datasets/1kaiser/vggt-omega-jax)
-*   **JAX BF16 Checkpoint:** [Download](https://huggingface.co/datasets/1kaiser/vggt-omega-jax/resolve/main/vggt_omega_1b_512_bf16.msgpack.zst)
-*   **JAX FP16 Checkpoint:** [Download](https://huggingface.co/datasets/1kaiser/vggt-omega-jax/resolve/main/vggt_omega_1b_512_fp16.msgpack.zst)
+All JAX checkpoints are hosted publicly on Hugging Face (ungated model repo):
+*   **Hugging Face Model Repo:** [1kaiser/vggt-omega-jax](https://huggingface.co/1kaiser/vggt-omega-jax)
+*   **JAX BF16 Checkpoint (Recommended, `1.665 GiB`):** [Download](https://huggingface.co/1kaiser/vggt-omega-jax/resolve/main/vggt_omega_1b_512_bf16.msgpack.zst)
+*   **JAX FP16 Checkpoint (`1.959 GiB`, see overflow warning below):** [Download](https://huggingface.co/1kaiser/vggt-omega-jax/resolve/main/vggt_omega_1b_512_fp16.msgpack.zst)
+*   **PyTorch FP32 Checkpoint (`4.262 GiB`):** [Download](https://huggingface.co/1kaiser/vggt-omega-jax/resolve/main/vggt_omega_1b_512.pt)
+
+> [!WARNING]
+> **Use `bfloat16`, not pure `float16`:** On `NVIDIA L4` (`sm_89`), `vggt_omega_1b_512_fp16.msgpack.zst` overflows to `100% NaN` inside `patch_embed` (`DINOv3`) even with `cudnn` FlashAttention-2. Use **`vggt_omega_1b_512_bf16.msgpack.zst`** (`1.665 GiB`, smaller than FP16 and `100%` finite across all resolutions).
 
 ### Parity Verification
 
@@ -101,7 +105,21 @@ We benchmarked PyTorch vs JAX configurations on a sequence of 30 frames (process
 | **JAX CPU Low-RAM** | bfloat16 | JIT | 5.85 s | 263.07 s | 13678.3 MB |
 | **JAX CPU Ultra-Low-RAM** | bfloat16 | Eager (mmap) | **0.45 s** | 586.08 s | **10630.3 MB** |
 
-*Note: Since JAX CPU execution does not leverage parallel MKL/oneDNN optimization threads by default, JAX CPU inference is slower than PyTorch CPU. On GPU backends, JAX JIT compilation leverages XLA memory-fusion and kernel generation, resulting in significantly faster execution.*
+*Note: Since JAX CPU execution does not leverage parallel MKL/oneDNN optimization threads by default, JAX CPU inference is slower than PyTorch CPU. On GPU backends, JAX JIT compilation with cuDNN FlashAttention-2 (`attention_backend="auto"`, default on `sm >= 8.0` GPUs for `bfloat16`/`float16`) and chunked `DenseHead` (`dense_frames_chunk_size=8`) delivers faster execution at half the VRAM.*
+
+### GPU Benchmark (`NVIDIA L4`, `52` Keyframes, `1kaiser/vggt-omega-jax`)
+
+Benchmarked on `NVIDIA L4` (`22.03 GB` VRAM, `PyTorch 2.14.1+cu130` vs `JAX 0.11.1` / `Flax 0.11.2`, 52 outdoor `640×480` keyframes, `mode="balanced"`):
+
+| Resolution | PyTorch `PT-512` (`bf16` autocast) Warm / VRAM | JAX `BF16` (`cudnn` FA2 + `chunk=8`) JIT / Warm / VRAM | Speedup / VRAM Saved | Depth Parity (`r` / `abs_rel` / `Δq_med`) |
+| :--- | :---: | :---: | :---: | :---: |
+| **`256` (`224×288`)** | `1.70 s` / `5.28 GB` | `43.74 s` / **`1.02 s`** / **`2.76 GB`** | **`1.67×` / `1.91×`** | `0.9980` / `0.92%` / `0.49°` |
+| **`416` (`368×480`)** | `5.59 s` / `6.93 GB` | `39.12 s` / **`3.88 s`** / **`3.50 GB`** | **`1.44×` / `1.98×`** | `0.9982` / `0.67%` / `0.32°` |
+| **`512` (`448×592`)** | `9.75 s` / `8.23 GB` | `42.04 s` / **`6.93 s`** / **`4.08 GB`** | **`1.41×` / `2.02×`** | `0.9982` / `0.56%` / `0.34°` |
+
+*Weights download & load:* `vggt_omega_1b_512_bf16.msgpack.zst` (`1.665 GiB`) downloaded in `4.71 s` and loaded in `7.83 s` vs `33.73 s` download / `15.33 s` load for `vggt_omega_1b_512.pt` (`4.262 GiB`).
+
+**Attention backend & chunking options:** `VGGTOmega` exposes `attention_backend` (`"auto"`, `"cudnn"`, `"cudnn_pad8"`, `"chunked"`, `"matmul"`; overridable via `VGGT_JAX_ATTENTION_BACKEND`) and `dense_frames_chunk_size` (default `8`). `"auto"` selects cuDNN FlashAttention-2 on `sm >= 8.0` GPUs for `bf16`/`fp16` (avoiding `O(N²)` XLA fallback), exact `float32` online-softmax `lax.scan` (`"chunked"`) when `N > 2048` on unsupported backends, and `"matmul"` otherwise to preserve `< 1e-5` FP32 CPU parity. Eager low-RAM `mmap` mode continues to sync/trim per block outside `@jax.jit`.
 
 ### WebGPU & ONNX Web-Inference Compatibility
 

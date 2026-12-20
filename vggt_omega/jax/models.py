@@ -8,6 +8,14 @@ import math
 from typing import List, Tuple, Dict, Any, Callable
 import jax
 import jax.numpy as jnp
+
+try:
+    _ = jax.core.get_opaque_trace_state
+except AttributeError:
+    import jax.extend.core as _jext_core
+    if hasattr(_jext_core, "get_opaque_trace_state"):
+        setattr(jax.core, "get_opaque_trace_state", _jext_core.get_opaque_trace_state)
+
 import flax.linen as nn
 import ctypes
 import gc
@@ -24,6 +32,14 @@ def trim_memory():
             libc.malloc_trim(0)
         except Exception:
             pass
+
+
+def _maybe_sync_and_trim(arr: jnp.ndarray, trim: bool = True) -> None:
+    """Sync and trim host memory only in eager mode (no-op while tracing under jax.jit)."""
+    if not isinstance(arr, jax.core.Tracer):
+        arr.block_until_ready()
+        if trim:
+            trim_memory()
 
 from vggt_omega.jax.layers import (
     RMSNorm,
@@ -140,6 +156,7 @@ class DinoVisionTransformer(nn.Module):
     n_storage_tokens: int = 4
     layerscale_init: float | None = 1e-5
     norm_layer: str = "layernormbf16"
+    attention_backend: str = "auto"
     dtype: jnp.dtype = jnp.float32
 
     def setup(self):
@@ -176,6 +193,7 @@ class DinoVisionTransformer(nn.Module):
                 ffn_bias=self.ffn_bias,
                 init_values=self.layerscale_init,
                 norm_layer="rmsnorm" if self.norm_layer == "rmsnorm" else "layernorm",
+                attention_backend=self.attention_backend,
                 dtype=self.dtype,
                 name=f"blocks_{i}",
             )
@@ -205,8 +223,7 @@ class DinoVisionTransformer(nn.Module):
 
         for blk in self.blocks:
             x = blk(x, rope=rope)
-            x.block_until_ready()
-            trim_memory()
+            _maybe_sync_and_trim(x, trim=True)
 
         x_norm = self.norm(x)
         x_norm_cls_reg = x_norm[:, : self.n_storage_tokens + 1]
@@ -244,6 +261,7 @@ class Aggregator(nn.Module):
     num_register_tokens: int = 16
     register_attention_block_indices: Tuple[int, ...] = (2, 6, 9, 14, 20)
     cached_layer_indices: Tuple[int, ...] = (4, 11, 17, 23)
+    attention_backend: str = "auto"
     dtype: jnp.dtype = jnp.float32
 
     def setup(self):
@@ -258,6 +276,7 @@ class Aggregator(nn.Module):
             layerscale_init=1.0e-5,
             norm_layer="layernormbf16",
             n_storage_tokens=4,
+            attention_backend=self.attention_backend,
             dtype=self.dtype,
             name="patch_embed",
         )
@@ -281,6 +300,7 @@ class Aggregator(nn.Module):
                 ffn_bias=True,
                 init_values=1e-5,
                 use_qk_norm=True,
+                attention_backend=self.attention_backend,
                 dtype=self.dtype,
                 name=f"frame_blocks_{i}",
             )
@@ -297,6 +317,7 @@ class Aggregator(nn.Module):
                 ffn_bias=True,
                 init_values=1e-5,
                 use_qk_norm=True,
+                attention_backend=self.attention_backend,
                 dtype=self.dtype,
                 name=f"inter_frame_blocks_{i}",
             )
@@ -345,8 +366,7 @@ class Aggregator(nn.Module):
             # Frame blocks
             tokens = jnp.reshape(tokens, (batch_size * num_frames, num_tokens, embed_dim))
             tokens = self.frame_blocks[block_idx](tokens, rope=frame_rope)
-            tokens.block_until_ready()
-            trim_memory()
+            _maybe_sync_and_trim(tokens, trim=True)
             frame_tokens = jnp.reshape(tokens, (batch_size, num_frames, num_tokens, embed_dim))
 
             # Inter-frame blocks
@@ -356,7 +376,7 @@ class Aggregator(nn.Module):
             if attention_type == "global":
                 tokens = jnp.reshape(tokens, (batch_size, num_frames * num_tokens, embed_dim))
                 tokens = self.inter_frame_blocks[block_idx](tokens, rope=None)
-                tokens.block_until_ready()
+                _maybe_sync_and_trim(tokens, trim=False)
                 tokens = jnp.reshape(tokens, (batch_size, num_frames, num_tokens, embed_dim))
             elif attention_type == "register":
                 camera_and_register_tokens = tokens[:, :, : self.patch_token_start]
@@ -370,7 +390,7 @@ class Aggregator(nn.Module):
                 )
 
                 camera_and_register_tokens = self.inter_frame_blocks[block_idx](camera_and_register_tokens, rope=None)
-                camera_and_register_tokens.block_until_ready()
+                _maybe_sync_and_trim(camera_and_register_tokens, trim=False)
                 tokens = jnp.concatenate([camera_and_register_tokens, patch_tokens], axis=1)
 
                 camera_and_register_tokens = tokens[:, : num_frames * self.patch_token_start]
@@ -383,9 +403,9 @@ class Aggregator(nn.Module):
                     patch_tokens, (batch_size, num_frames, num_tokens - self.patch_token_start, embed_dim)
                 )
                 tokens = jnp.concatenate([camera_and_register_tokens, patch_tokens], axis=2)
-                tokens.block_until_ready()
+                _maybe_sync_and_trim(tokens, trim=False)
 
-            trim_memory()
+            _maybe_sync_and_trim(tokens, trim=True)
 
             if block_idx in self.cached_layer_indices:
                 outputs.append(jnp.concatenate([frame_tokens, tokens], axis=-1))
@@ -397,6 +417,7 @@ class Aggregator(nn.Module):
 
 class CameraHead(nn.Module):
     dim_in: int = 2048
+    attention_backend: str = "auto"
     dtype: jnp.dtype = jnp.float32
 
     def setup(self):
@@ -411,6 +432,7 @@ class CameraHead(nn.Module):
                 ffn_bias=True,
                 init_values=1e-5,
                 use_qk_norm=False,
+                attention_backend=self.attention_backend,
                 dtype=self.dtype,
                 name=f"trunk_{i}",
             )
@@ -446,6 +468,7 @@ class CameraHead(nn.Module):
 
 class TextAlignmentHead(nn.Module):
     dim_in: int = 2048
+    attention_backend: str = "auto"
     dtype: jnp.dtype = jnp.float32
 
     def setup(self):
@@ -461,6 +484,7 @@ class TextAlignmentHead(nn.Module):
                 ffn_bias=True,
                 init_values=1e-5,
                 use_qk_norm=False,
+                attention_backend=self.attention_backend,
                 dtype=self.dtype,
                 name=f"readout_blocks_{i}",
             )
@@ -724,43 +748,47 @@ class DenseHead(nn.Module):
         batch_size, num_frames, height, width, _ = images.shape
         patch_h, patch_w = height // self.patch_size, width // self.patch_size
 
-        # In JAX execution, frames_chunk_size is not strictly needed for speed since VLAX handles it,
-        # but to keep exact logical parity, we can implement the forward implementation directly.
-        multi_scale_features = []
-        for feature_idx, layer_idx in enumerate(self.intermediate_layer_idx):
-            x = aggregated_tokens_list[layer_idx]
-            if x is None:
-                raise ValueError(f"Aggregator did not cache layer {layer_idx}, which DenseHead needs.")
-            x = x[:, :, patch_token_start:]
-            x = x.astype(jnp.float32)
+        chunk_sz = frames_chunk_size if (frames_chunk_size is not None and frames_chunk_size > 0) else num_frames
+        depth_chunks = []
+        conf_chunks = []
+        for f_start in range(0, num_frames, chunk_sz):
+            f_end = min(f_start + chunk_sz, num_frames)
+            c_len = f_end - f_start
+            multi_scale_features = []
+            for feature_idx, layer_idx in enumerate(self.intermediate_layer_idx):
+                x = aggregated_tokens_list[layer_idx]
+                if x is None:
+                    raise ValueError(f"Aggregator did not cache layer {layer_idx}, which DenseHead needs.")
+                x = x[:, f_start:f_end, patch_token_start:]
+                x = x.astype(jnp.float32)
 
-            x = jnp.reshape(x, (batch_size * num_frames, -1, x.shape[-1]))
-            x = self.norm(x)
-            
-            # Reshape to NHWC:
-            x = jnp.reshape(x, (x.shape[0], patch_h, patch_w, x.shape[-1]))
-            x = self.projects[feature_idx](x)
-            x = self._apply_pos_embed(x, width, height)
-            x = self.resize_layers[feature_idx](x)
-            multi_scale_features.append(x)
+                x = jnp.reshape(x, (batch_size * c_len, -1, x.shape[-1]))
+                x = self.norm(x)
 
-        fused = self.scratch_forward(multi_scale_features)
-        fused = self._apply_pos_embed(fused, width, height)
+                # Reshape to NHWC:
+                x = jnp.reshape(x, (x.shape[0], patch_h, patch_w, x.shape[-1]))
+                x = self.projects[feature_idx](x)
+                x = self._apply_pos_embed(x, width, height)
+                x = self.resize_layers[feature_idx](x)
+                multi_scale_features.append(x)
 
-        depth_logits = self.proj(fused)
-        depth_logits = pixel_shuffle(depth_logits, self.final_shuffle_factor)
+            fused = self.scratch_forward(multi_scale_features)
+            fused = self._apply_pos_embed(fused, width, height)
 
-        confidence_logits = self.proj_conf(fused)
-        confidence_logits = pixel_shuffle(confidence_logits, self.final_shuffle_factor)
-        confidence_logits = jnp.squeeze(confidence_logits, axis=-1)
+            depth_logits = self.proj(fused)
+            depth_logits = pixel_shuffle(depth_logits, self.final_shuffle_factor)
 
-        depth = jnp.exp(depth_logits)
-        depth_conf = 1.0 + jnp.exp(confidence_logits)
+            confidence_logits = self.proj_conf(fused)
+            confidence_logits = pixel_shuffle(confidence_logits, self.final_shuffle_factor)
+            confidence_logits = jnp.squeeze(confidence_logits, axis=-1)
 
-        depth = jnp.reshape(depth, (batch_size, num_frames, *depth.shape[1:]))
-        depth_conf = jnp.reshape(depth_conf, (batch_size, num_frames, *depth_conf.shape[1:]))
+            d_c = jnp.exp(depth_logits)
+            c_c = 1.0 + jnp.exp(confidence_logits)
 
-        return depth, depth_conf
+            depth_chunks.append(jnp.reshape(d_c, (batch_size, c_len, *d_c.shape[1:])))
+            conf_chunks.append(jnp.reshape(c_c, (batch_size, c_len, *c_c.shape[1:])))
+
+        return jnp.concatenate(depth_chunks, axis=1), jnp.concatenate(conf_chunks, axis=1)
 
 
 class VGGTOmega(nn.Module):
@@ -769,13 +797,26 @@ class VGGTOmega(nn.Module):
     enable_camera: bool = True
     enable_depth: bool = True
     enable_alignment: bool = False
+    attention_backend: str = "auto"
+    dense_frames_chunk_size: int | None = 8
     dtype: jnp.dtype = jnp.float32
 
     def setup(self):
-        self.aggregator = Aggregator(patch_size=self.patch_size, embed_dim=self.embed_dim, dtype=self.dtype, name="aggregator")
+        self.aggregator = Aggregator(
+            patch_size=self.patch_size,
+            embed_dim=self.embed_dim,
+            attention_backend=self.attention_backend,
+            dtype=self.dtype,
+            name="aggregator",
+        )
 
         if self.enable_camera:
-            self.camera_head = CameraHead(dim_in=2 * self.embed_dim, dtype=self.dtype, name="camera_head")
+            self.camera_head = CameraHead(
+                dim_in=2 * self.embed_dim,
+                attention_backend=self.attention_backend,
+                dtype=self.dtype,
+                name="camera_head",
+            )
         else:
             self.camera_head = None
 
@@ -785,7 +826,12 @@ class VGGTOmega(nn.Module):
             self.dense_head = None
 
         if self.enable_alignment:
-            self.text_alignment_head = TextAlignmentHead(dim_in=2 * self.embed_dim, dtype=self.dtype, name="text_alignment_head")
+            self.text_alignment_head = TextAlignmentHead(
+                dim_in=2 * self.embed_dim,
+                attention_backend=self.attention_backend,
+                dtype=self.dtype,
+                name="text_alignment_head",
+            )
         else:
             self.text_alignment_head = None
 
@@ -811,7 +857,12 @@ class VGGTOmega(nn.Module):
             predictions["pose_enc"] = self.camera_head(aggregated_tokens_list, patch_token_start)
 
         if self.dense_head is not None:
-            depth, depth_conf = self.dense_head(aggregated_tokens_list, images, patch_token_start)
+            depth, depth_conf = self.dense_head(
+                aggregated_tokens_list,
+                images,
+                patch_token_start,
+                frames_chunk_size=self.dense_frames_chunk_size,
+            )
             predictions["depth"] = depth
             predictions["depth_conf"] = depth_conf
 

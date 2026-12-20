@@ -31,6 +31,10 @@ def test_vggt_omega_parity():
             o = module.out_features
             module.bias_mask.fill_(1.0)
             module.bias_mask[o // 3 : 2 * o // 3].fill_(0.0)
+            if hasattr(module, "bias") and module.bias is not None:
+                module.bias.data.mul_(module.bias_mask)
+        if hasattr(module, "gamma") and module.gamma is not None:
+            module.gamma.data.fill_(0.1)
             
     # 2. Extract PyTorch state dict and convert to Flax params format
     pt_state_dict = pt_model.state_dict()
@@ -125,5 +129,75 @@ def test_vggt_omega_parity():
     
     print("All checks passed successfully!")
 
+
+def test_vggt_omega_jax_jit_chunked_and_sdpa_parity():
+    torch.manual_seed(0)
+    np.random.seed(0)
+
+    pt_model = PTModel(
+        patch_size=16,
+        embed_dim=256,
+        enable_camera=True,
+        enable_depth=True,
+        enable_alignment=False,
+    ).eval()
+    for module in pt_model.modules():
+        if hasattr(module, "bias_mask") and module.bias_mask is not None:
+            o = module.out_features
+            module.bias_mask.fill_(1.0)
+            module.bias_mask[o // 3 : 2 * o // 3].fill_(0.0)
+            if hasattr(module, "bias") and module.bias is not None:
+                module.bias.data.mul_(module.bias_mask)
+        if hasattr(module, "gamma") and module.gamma is not None:
+            module.gamma.data.fill_(0.1)
+
+    jax_params = {}
+    for pt_key, pt_tensor in pt_model.state_dict().items():
+        if "_resnet_" in pt_key or "bias_mask" in pt_key:
+            continue
+        jax_path = map_key(pt_key)
+        insert_at_path(jax_params, jax_path, convert_tensor(pt_tensor, jax_path))
+    wrapped_params = {"params": jax_params}
+
+    np.random.seed(42)
+    dummy_input_np = np.random.randn(1, 2, 3, 64, 64).astype(np.float32)
+    x_jax = jnp.array(np.transpose(dummy_input_np, (0, 1, 3, 4, 2)))
+
+    ref_model = JAXModel(
+        patch_size=16,
+        embed_dim=256,
+        enable_camera=True,
+        enable_depth=True,
+        enable_alignment=False,
+        attention_backend="matmul",
+        dense_frames_chunk_size=None,
+    )
+    chunk_model = JAXModel(
+        patch_size=16,
+        embed_dim=256,
+        enable_camera=True,
+        enable_depth=True,
+        enable_alignment=False,
+        attention_backend="chunked",
+        dense_frames_chunk_size=1,
+    )
+
+    ref_preds = ref_model.apply(wrapped_params, x_jax)
+    jit_preds = jax.jit(lambda p, x: chunk_model.apply(p, x))(wrapped_params, x_jax)
+    jax.block_until_ready(jit_preds)
+
+    for key in ("pose_enc", "depth", "depth_conf"):
+        diff = float(np.max(np.abs(np.asarray(ref_preds[key]) - np.asarray(jit_preds[key]))))
+        print(f"JIT chunked vs matmul {key} max diff: {diff:.2e}")
+        assert diff < 1e-5, f"Chunked JIT mismatch on {key}: {diff:.2e}"
+
+    with jax.disable_jit():
+        eager_preds = chunk_model.apply(wrapped_params, x_jax)
+    for key in ("pose_enc", "depth", "depth_conf"):
+        diff_e = float(np.max(np.abs(np.asarray(ref_preds[key]) - np.asarray(eager_preds[key]))))
+        assert diff_e < 1e-5, f"Eager chunked mismatch on {key}: {diff_e:.2e}"
+
+
 if __name__ == "__main__":
     test_vggt_omega_parity()
+    test_vggt_omega_jax_jit_chunked_and_sdpa_parity()
