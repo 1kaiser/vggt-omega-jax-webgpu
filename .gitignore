@@ -24,3 +24,7 @@ vasedeck/
 *_preds.npz
 *_mmap/
 *.onnx
+*.tflite
+web/vendor/
+web/models/
+node_modules/

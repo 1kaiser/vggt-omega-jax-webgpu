@@ -122,6 +122,51 @@ Benchmarked on `NVIDIA L4` (`22.03 GB` VRAM, `PyTorch 2.14.1+cu130` vs `JAX 0.11
 
 **Attention backend & chunking options:** `VGGTOmega` exposes `attention_backend` (`"auto"`, `"cudnn"`, `"cudnn_pad8"`, `"chunked"`, `"matmul"`; overridable via `VGGT_JAX_ATTENTION_BACKEND`) and `dense_frames_chunk_size` (default `8`). `"auto"` selects cuDNN FlashAttention-2 on `sm >= 8.0` GPUs for `bf16`/`fp16` (avoiding `O(N²)` XLA fallback), exact `float32` online-softmax `lax.scan` (`"chunked"`) when `N > 2048` on unsupported backends, and `"matmul"` otherwise to preserve `< 1e-5` FP32 CPU parity. Eager low-RAM `mmap` mode continues to sync/trim per block outside `@jax.jit`.
 
+### In-Browser WebGPU (LiteRT.js `@litertjs/core@2.6.0`)
+
+**Original VGGT-Omega 1B-512** (`vggt_omega_1b_512.pt`, `1,143.81 M` parameters) now runs directly in the browser on **WebGPU** via **8 phased INT8-DRQ LiteRT (`.tflite`) shards** (`S=4` views, `224×288` balanced `4:3`, **`1,163.43 MB`** total, every shard `<= 204.69 MB` under Emscripten WASM32's `~250 MB` limit), following the official [LiteRT for Web docs](https://ai.google.dev/edge/litert/web):
+
+*   **Web App:** [web/index.html](web/index.html) (`web/app.js`, classic worker [web/workers/vggt_omega_litert_worker.js](web/workers/vggt_omega_litert_worker.js), zero-dep COOP/COEP server [web/server.js](web/server.js)) with interactive Three.js point-cloud viewer, camera frustums, `.ply`/`.glb` export, and `window.VGGT_OMEGA_AGENT_API`.
+*   **Public Shards (ungated, `repo_type="model"`):** [`1kaiser/vggt-omega-jax/tree/main/litert/r256_s4`](https://huggingface.co/1kaiser/vggt-omega-jax/tree/main/litert/r256_s4) ([`manifest.json`](https://huggingface.co/1kaiser/vggt-omega-jax/resolve/main/litert/r256_s4/manifest.json))
+*   **Export & Verification Scripts:** [export/export_vggt_omega_litert.py](export/export_vggt_omega_litert.py) (Gates 1–3) · [scripts/verify_vggt_webgpu_browser.mjs](scripts/verify_vggt_webgpu_browser.mjs) (Gate 4)
+*   **In-Repo `agentskills.io` Guide:** [skills/vggt-omega-litert-webgpu/SKILL.md](skills/vggt-omega-litert-webgpu/SKILL.md)
+
+| # | Shard | Size (MB) | Input → Output | Blackwell WebGPU (`fp32`) Compile / Infer | `isFullyAccelerated` |
+| :-: | :--- | :---: | :--- | :---: | :---: |
+| 1 | `vggt_enc_p1_int8.tflite` | `153.76` | `[1,224,288,3]` ×4 → `[1,257,1024]` | `1.16 s` / `0.83 s` | `YES` |
+| 2 | `vggt_enc_p2_int8.tflite` | `152.95` | `[1,257,1024]` ×4 → `[1,252,1024]` | `0.43 s` / `0.34 s` | `YES` |
+| 3 | `vggt_agg_s0_l00_04_int8.tflite` | `127.84` | `[4,252,1024]` → `tok`, `tap04` | `0.41 s` / `1.87 s` | `YES` |
+| 4 | `vggt_agg_s1_l05_11_int8.tflite` | `178.53` | `[4,269,1024]` → `tok`, `tap11` | `0.64 s` / `0.36 s` | `YES` |
+| 5 | `vggt_agg_s2_l12_17_int8.tflite` | `153.05` | `[4,269,1024]` → `tok`, `tap17` | `0.47 s` / `0.34 s` | `YES` |
+| 6 | `vggt_agg_s3_l18_23_int8.tflite` | `153.05` | `[4,269,1024]` → `cam_reg23`, `tap23` | `0.47 s` / `0.43 s` | `YES` |
+| 7 | `vggt_camera_head_int8.tflite` | `204.69` | `[1,68,2048]` → `pose_enc [4,9]` | `0.71 s` / `0.77 s` | `YES` |
+| 8 | `vggt_dense_head_int8.tflite` | `39.57` | `tap{11,04,17,23}` ×4 → `[1,224,288,2]` | `0.38 s` / `0.99 s` | `YES` |
+
+**Verified Live on Headless Chromium + `NVIDIA RTX PRO 4000 Blackwell` Vulkan WebGPU (`8/8` shards GPU-accelerated, `0` page/invoke errors):**
+
+| Run / Comparison (`enc=fp32, agg/heads=fp32`) | Compile / Infer | Depth `cos_sim` / `r` | `abs_rel` (raw / aligned) | `conf` / `unproj` `cos` | `pose_max` / `Δq_med` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| **Exact input vs `PT_FP32`** | `4.72 s` / **`3.50 s`** | **`0.999961`** / **`0.998996`** | `1.03%` / **`0.72%`** | `0.999725` / `0.999985` | `0.015211` / **`0.1339°`** |
+| **Exact input vs `CPU_LiteRT`** | `4.72 s` / **`3.50 s`** | `0.999771` / `0.994691` | `2.47%` / `1.69%` | `0.999258` / `0.999810` | `0.040126` / `1.3545°` |
+| **Live-JPEG (`640×480` Canvas 2D) vs `PT_FP32`** | `4.67 s` / **`5.93 s`** | `0.999582` / `0.986496` | `1.97%` / `1.97%` | `0.995116` / `0.999269` | `0.079854` / `0.7461°` |
+
+> [!WARNING]
+> **Keep `encPrecision='fp32'` and `gpuPrecision='fp32'`:** On `NVIDIA RTX PRO 4000 Blackwell`, running `dense_head` under `gpuOptions: { precision: 'fp16' }` emits negative depths (`[-7.82, +5.91]`, `depth_cos_sim = -0.049`, `conf_cos_sim = 0.031`) despite `exp(d_log) > 0`. Both encoder and head default to `'fp32'` in `web/index.html` and `web/app.js`.
+
+```bash
+# Quickstart: run locally pulling shards from Hugging Face (cached via Cache API)
+node web/server.js --port 8877
+# Open http://127.0.0.1:8877/index.html?modelSource=hf
+
+# Or serve local shards
+node web/server.js --port 8877 --models-dir /path/to/vggt_omega_litert_r256_s4
+
+# Re-export from PyTorch checkpoint (Gates 1-3)
+python export/export_vggt_omega_litert.py --phase all --ckpt checkpoints/vggt_omega_1b_512.pt
+```
+
+![VGGT-Omega 1B-512 LiteRT.js WebGPU Browser UI](assets/webgpu_litert_browser_ui.png)
+
 ### WebGPU & ONNX Web-Inference Compatibility
 
 To assess compatibility with web-inference runners (e.g., **Transformers.js** / **ONNX Runtime Web WebGPU**):

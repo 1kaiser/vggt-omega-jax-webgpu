@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="icon" href="data:," />
+  <title>VGGT-Omega 1B-512 — LiteRT.js WebGPU 3D Viewer</title>
+  <style>
+    :root {
+      --bg: #0b1018;
+      --panel: #121a26;
+      --border: #223047;
+      --text: #e6edf7;
+      --muted: #8ea0b8;
+      --accent: #38bdf8;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --bad: #f87171;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      font-size: 13px;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 350px 1fr;
+      height: 100vh;
+      overflow: hidden;
+    }
+    .sidebar {
+      background: var(--panel);
+      border-right: 1px solid var(--border);
+      padding: 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .subtitle {
+      color: var(--muted);
+      font-size: 11.5px;
+      line-height: 1.4;
+      margin-top: 2px;
+    }
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 6px;
+    }
+    .badge {
+      font-size: 10.5px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #0d1420;
+      color: var(--muted);
+    }
+    .badge.ok { border-color: #14532d; background: #052e16; color: var(--ok); }
+    .badge.bad { border-color: #7f1d1d; background: #2c0b0e; color: var(--bad); }
+    .card {
+      background: #0e1520;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .card-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+    label {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      color: var(--muted);
+      font-size: 11.5px;
+      gap: 8px;
+    }
+    select, input[type="file"], button {
+      font-family: inherit;
+      font-size: 12px;
+    }
+    select {
+      background: #162233;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 6px;
+    }
+    input[type="range"] { width: 130px; accent-color: var(--accent); }
+    .btn-row { display: flex; gap: 6px; flex-wrap: wrap; }
+    button {
+      flex: 1;
+      min-width: 110px;
+      background: #1d2d44;
+      color: var(--text);
+      border: 1px solid #2e4463;
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.primary {
+      background: #0284c7;
+      border-color: #38bdf8;
+      color: #fff;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .progress-wrap {
+      background: #162233;
+      height: 8px;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #0ea5e9, #34d399);
+      transition: width 0.15s ease;
+    }
+    .status-text {
+      font-size: 11.5px;
+      color: var(--text);
+      word-break: break-word;
+      min-height: 16px;
+    }
+    .thumbs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+    }
+    .thumbs img {
+      width: 100%;
+      aspect-ratio: 4 / 3;
+      object-fit: cover;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: #090e15;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 10.5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    th, td {
+      text-align: left;
+      padding: 3px 4px;
+      border-bottom: 1px solid #1b283b;
+    }
+    th { color: var(--muted); font-weight: 600; }
+    .num { text-align: right; }
+    .stage {
+      position: relative;
+      background: radial-gradient(circle at 50% 45%, #162133 0%, #090d14 75%);
+      overflow: hidden;
+    }
+    #sceneCanvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .hud {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      right: 12px;
+      display: flex;
+      justify-content: space-between;
+      pointer-events: none;
+      gap: 10px;
+    }
+    .hud-pill {
+      background: rgba(11, 16, 24, 0.78);
+      backdrop-filter: blur(8px);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 11.5px;
+      color: var(--text);
+      line-height: 1.4;
+    }
+    .muted { color: var(--muted); }
+    .ok-txt { color: var(--ok); }
+    .bad-txt { color: var(--bad); }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div>
+        <h1>VGGT-Omega 1B-512 LiteRT</h1>
+        <div class="subtitle">
+          Phased 8-shard <code>@litertjs/core@2.6.0</code> WebGPU (<code>S=4</code> views, <code>224×288</code>, <code>1,163.4 MB</code> INT8 DRQ).
+          <a href="../skills/vggt-omega-litert-webgpu/SKILL.md" target="_blank">SKILL.md</a>
+        </div>
+        <div class="badge-row">
+          <span id="gpuBadge" class="badge">WebGPU: probing…</span>
+          <span id="jspiBadge" class="badge">JSPI: —</span>
+          <span id="accelBadge" class="badge">Shards: 0/8</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Input Frames (4 Views, Auto 4:3 Crop)</div>
+        <div class="thumbs" id="thumbs">
+          <img id="thumb0" alt="view 0" src="./sample_frames/frame_00.jpg" />
+          <img id="thumb1" alt="view 1" src="./sample_frames/frame_01.jpg" />
+          <img id="thumb2" alt="view 2" src="./sample_frames/frame_02.jpg" />
+          <img id="thumb3" alt="view 3" src="./sample_frames/frame_03.jpg" />
+        </div>
+        <input type="file" id="fileInput" accept="image/*" multiple />
+      </div>
+
+      <div class="card">
+        <div class="card-title">Runtime & Precision</div>
+        <label>
+          Model Source
+          <select id="modelSourceSelect">
+            <option value="hf">Hugging Face (1kaiser/vggt-omega-jax)</option>
+            <option value="local">Local (/models/litert/r256_s4)</option>
+          </select>
+        </label>
+        <label>
+          DINOv3 Enc Precision
+          <select id="encPrecSelect">
+            <option value="fp32" selected>fp32 (NaN-safe default)</option>
+            <option value="fp16">fp16 (experimental)</option>
+          </select>
+        </label>
+        <label>
+          Agg/Heads Precision
+          <select id="gpuPrecSelect">
+            <option value="fp32" selected>fp32 (reference parity)</option>
+            <option value="fp16">fp16 (faster GPU)</option>
+          </select>
+        </label>
+        <div class="btn-row">
+          <button id="runBtn" class="primary">Run 4-View Sample</button>
+          <button id="clearCacheBtn">Clear Cache</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Execution Progress</div>
+        <div class="progress-wrap"><div id="progressBar" class="progress-bar"></div></div>
+        <div id="statusText" class="status-text muted">Idle — ready to run.</div>
+        <div id="summaryText" class="subtitle"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">3D Display & Export</div>
+        <label>
+          Confidence Filter <span id="confVal">p35</span>
+          <input type="range" id="confSlider" min="0" max="85" value="35" step="5" />
+        </label>
+        <label>
+          Point Size <span id="ptSizeVal">2.0</span>
+          <input type="range" id="ptSizeSlider" min="1" max="6" value="2.0" step="0.5" />
+        </label>
+        <div class="btn-row">
+          <button id="exportPlyBtn" disabled>Export .PLY</button>
+          <button id="exportGlbBtn" disabled>Export .GLB</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Per-Shard WebGPU Telemetry</div>
+        <table>
+          <thead>
+            <tr><th>Shard</th><th>Prec</th><th>GPU</th><th class="num">Comp</th><th class="num">Infer</th></tr>
+          </thead>
+          <tbody id="shardTableBody">
+            <tr><td colspan="5" class="muted">No run yet.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </aside>
+
+    <main class="stage">
+      <canvas id="sceneCanvas"></canvas>
+      <div class="hud">
+        <div class="hud-pill" id="hudLeft">
+          <strong>VGGT-Omega 1B-512</strong> · Waiting for WebGPU run
+        </div>
+        <div class="hud-pill" id="hudRight">
+          Drag to orbit · Scroll to zoom · Right-drag to pan
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
