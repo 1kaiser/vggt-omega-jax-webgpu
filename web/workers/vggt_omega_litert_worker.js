@@ -134,7 +134,7 @@ async function ensureLiteRt() {
 
   // Warm up WebGPU adapter before loadLiteRt(): in headless Chrome Linux Vulkan,
   // attempt 1 right after page load can transiently return null while attempt 2
-  // resolves the discrete GPU adapter (e.g. NVIDIA RTX PRO 4000 Blackwell).
+  // resolves a hardware GPU adapter (e.g. a discrete NVIDIA or AMD Vulkan GPU).
   let warmedAdapterInfo = null;
   if (typeof navigator !== "undefined" && navigator.gpu) {
     for (let attempt = 1; attempt <= 8; attempt++) {
