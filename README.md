@@ -4,6 +4,7 @@
 <a href="http://vggt-omega.github.io/" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/Project_Page-green" alt="Project Page"></a>
 <a href="https://arxiv.org/abs/2605.15195" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/arXiv-2605.15195-b31b1b" alt="arXiv"></a>
 <a href="https://huggingface.co/spaces/facebook/vggt-omega"><img src='https://img.shields.io/badge/%F0%9F%A4%97%20Hugging%20Face-Demo-blue'></a>
+<a href="https://colab.research.google.com/github/1kaiser/vggt-omega-jax-webgpu/blob/main/notebooks/colab_vggt_omega_jax_gpu_repro.ipynb"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab"></a>
 
 <p>
   <span class="author"><a href="https://jytime.github.io/">Jianyuan Wang</a><sup>1,2</sup></span>
@@ -127,6 +128,25 @@ To assess compatibility with web-inference runners (e.g., **Transformers.js** / 
 *   We verified that the VGGT-Omega architecture is fully compatible with ONNX export formats using PyTorch's legacy TorchScript-based exporter (`dynamo=False` in `torch.onnx.export` to bypass dynamic control-flow tracing errors).
 *   Exporting a static-shape configuration (e.g., input resolution `256` and `embed_dim=256` or `1024`) creates a standard, fully optimized `.onnx` graph containing all RoPE, pixel shuffle, and attention operations.
 *   Because VGGT-Omega is a custom, non-standard Hugging Face architecture, it cannot be run with standard Transformers.js pipeline APIs (such as `pipeline()`) out-of-the-box. Instead, it must be loaded directly using the **ONNX Runtime Web** library (`ort.InferenceSession.create('model.onnx', { executionProviders: ['webgpu'] })`), with standard Javascript/WebGL preprocessing and postprocessing (similar to the workflow implemented in `skyseg_webgpu.html`).
+
+### Colab-Tested GPU Reproduction Notebook & Agent Skill
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/1kaiser/vggt-omega-jax-webgpu/blob/main/notebooks/colab_vggt_omega_jax_gpu_repro.ipynb)
+
+For reproducible, token-free GPU execution using [`1kaiser/vggt-omega-jax`](https://huggingface.co/1kaiser/vggt-omega-jax) and the bundled `examples/forest_road.mp4`:
+
+*   **Executed Colab Notebook (Papermill-verified, `18/18` cells, `0` errors):** [notebooks/colab_vggt_omega_jax_gpu_repro.ipynb](notebooks/colab_vggt_omega_jax_gpu_repro.ipynb)
+*   **Jupytext Master Script (`py:percent`):** [notebooks/colab_vggt_omega_jax_gpu_repro.py](notebooks/colab_vggt_omega_jax_gpu_repro.py)
+*   **In-Repo `agentskills.io` Guide (for AI agents & coding models):** [skills/vggt-omega-jax-colab/SKILL.md](skills/vggt-omega-jax-colab/SKILL.md)
+
+Verified on **Colab `NVIDIA L4` (`SM 8.9`, `23034 MiB`, `JAX 0.11.1`, `Flax 0.11.2`, `PyTorch 2.14.1+cu130`, `16` frames from `examples/forest_road.mp4`, `mode="balanced"`, isolated subprocesses)**:
+
+| Resolution (`H×W`, `N`) | JAX `BF16` (`cudnn` + `chunk=8`) JIT / Warm / VRAM | PyTorch `PT-512` Warm / VRAM | Speedup / VRAM Saved | Parity (`r` / `abs_rel` / `Δq_med`) |
+| :--- | :---: | :---: | :---: | :---: |
+| **`256` (`192×336`, `4,304`)** | `36.70 s` / **`0.21 s`** / **`2.39 GiB`** | `0.40 s` / `4.69 GiB` | **`1.90×` / `1.96×`** | `0.99829` / `0.80%` / `0.22°` |
+| **`512` (`384×688`, `16,784`)** | `30.35 s` / **`1.26 s`** / **`2.73 GiB`** | `2.13 s` / `5.96 GiB` | **`1.69×` / `2.19×`** | `0.99916` / `0.67%` / `0.06°` |
+
+![Colab L4 Reproduction QA](assets/colab_gpu_repro_qa.png)
 
 ### Running the Inference & Comparison Notebook
 
