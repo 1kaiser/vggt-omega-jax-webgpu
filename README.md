@@ -146,8 +146,8 @@ Benchmarked on `NVIDIA L4` (`22.03 GB` VRAM, `PyTorch 2.14.1+cu130` vs `JAX 0.11
 
 | Machine / WebGPU Adapter | Precision (`enc / agg+cam / dense`) | Input / Ref | Compile / Infer | Depth `cos_sim` / `r` | `abs_rel` (raw / aligned) | `conf` / `unproj` `cos` | `pose_max` / `Δq_med` |
 | :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: |
-| **`C1` — `NVIDIA RTX PRO 4000 Blackwell`** (`dGPU`) | `fp32 / fp16 / fp32` | Exact vs `PT_FP32` | `4.35 s` / **`2.80 s`** | **`0.999955`** / `0.998855` | — / **`0.78%`** | `0.999728` / — | `0.017217` / — |
-| **`C1` — `NVIDIA RTX PRO 4000 Blackwell`** (`dGPU`) | `fp32 / fp16 / fp32` | Live-JPEG vs `PT_FP32` | `4.35 s` / **`2.91 s`** | `0.999588` / `0.986496` | — / `1.96%` | `0.995041` / — | `0.076501` / — |
+| **`C1` — `NVIDIA RTX PRO 4000 Blackwell`** (`dGPU`) | `fp32 / fp16 / fp32` | Exact vs `PT_FP32` | `4.35 s` / **`2.80 s`** | **`0.999955`** / `0.998855` | `1.10%` / **`0.78%`** | `0.999728` / `0.999985` | `0.017217` / **`0.1399°`** |
+| **`C1` — `NVIDIA RTX PRO 4000 Blackwell`** (`dGPU`) | `fp32 / fp16 / fp32` | Live-JPEG vs `PT_FP32` | `4.35 s` / **`2.91 s`** | `0.999588` / `0.986496` | `1.96%` / `1.96%` | `0.995041` / `0.999276` | `0.076501` / `0.7407°` |
 | **`C1` — `NVIDIA RTX PRO 4000 Blackwell`** (`dGPU`) | `fp32 / fp32 / fp32` | Exact vs `PT_FP32` | `4.72 s` / `3.50 s` | **`0.999961`** / **`0.998996`** | `1.03%` / **`0.72%`** | `0.999725` / `0.999985` | `0.015211` / **`0.1339°`** |
 | **`C1` — `NVIDIA RTX PRO 4000 Blackwell`** (`dGPU`) | `fp32 / fp32 / fp32` | Live-JPEG vs `PT_FP32` | `4.67 s` / `5.93 s` | `0.999582` / `0.986496` | `1.97%` / `1.97%` | `0.995116` / `0.999269` | `0.079854` / `0.7461°` |
 | **`L1` — `AMD Radeon Graphics (RADV RENOIR)`** (`512 MiB` iGPU) | `fp32 / fp16 / fp32` | Exact vs `PT_FP32` | `17.7 s` / **`34.73 s`** | **`0.999956`** / `0.998872` | `1.08%` / **`0.74%`** | `0.999725` / `0.999483` | `0.065084` / `0.2987°` |

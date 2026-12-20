@@ -24,6 +24,7 @@ const initModelSource = qp.get("modelSource") || (IS_LOCAL ? "local" : "hf");
 const initHfRepo = qp.get("hfRepo") || DEFAULT_HF_REPO;
 const initGpuPrec = qp.get("gpuPrecision") || "fp32";
 const initEncPrec = qp.get("encPrecision") || "fp32";
+const initDensePrec = qp.get("densePrecision") || "fp32";
 const autoRun = qp.get("autorun") === "1";
 
 const el = (id) => document.getElementById(id);
@@ -352,6 +353,7 @@ async function runInference(overrides = {}) {
   const hfRepo = overrides.hfRepo || initHfRepo;
   const encPrecision = overrides.encPrecision || encPrecSelect.value;
   const gpuPrecision = overrides.gpuPrecision || gpuPrecSelect.value;
+  const densePrecision = overrides.densePrecision || initDensePrec;
 
   try {
     await initThree();
@@ -393,6 +395,7 @@ async function runInference(overrides = {}) {
         hfRepo,
         encPrecision,
         gpuPrecision,
+        densePrecision,
       });
     });
 
@@ -446,7 +449,7 @@ async function runInference(overrides = {}) {
     hudLeft.innerHTML =
       `<strong>VGGT-Omega 1B-512</strong> · ${lastCloud.count.toLocaleString()} pts · ` +
       `${res.allFullyAccelerated ? '<span class="ok-txt">8/8 WebGPU</span>' : '<span class="bad-txt">Partial</span>'} · ` +
-      `enc=${encPrecision}, agg=${gpuPrecision} · infer ${(res.totalInferMs / 1000).toFixed(2)}s`;
+      `enc=${encPrecision}, agg=${gpuPrecision}, dense=${densePrecision} · infer ${(res.totalInferMs / 1000).toFixed(2)}s`;
     return lastReport;
   } catch (err) {
     window.__vggtError = String(err?.stack || err?.message || err);
